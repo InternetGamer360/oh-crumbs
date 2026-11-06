@@ -1,0 +1,446 @@
+package com.hunterco.sourdoughassistant
+
+import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.UUID
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Reminders.ensureChannel(this)
+        setContent { SourdoughTheme { App() } }
+    }
+}
+
+private sealed interface Screen {
+    data object List : Screen
+    data object Add : Screen
+    data class Detail(val id: String) : Screen
+}
+
+@Composable
+private fun App() {
+    val ctx = LocalContext.current
+    var starters by remember { mutableStateOf(StarterStore.load(ctx)) }
+    var screen by remember { mutableStateOf<Screen>(Screen.List) }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        Reminders.scheduleAll(ctx)
+    }
+
+    fun commit(list: List<Starter>) {
+        starters = list
+        StarterStore.save(ctx, list)
+    }
+
+    when (val s = screen) {
+        Screen.List -> StarterList(
+            starters = starters,
+            onAdd = { screen = Screen.Add },
+            onOpen = { screen = Screen.Detail(it.id) },
+        )
+        Screen.Add -> {
+            BackHandler { screen = Screen.List }
+            AddStarter(
+                onCancel = { screen = Screen.List },
+                onSave = { st ->
+                    commit(starters + st)
+                    Reminders.schedule(ctx, st)
+                    screen = Screen.List
+                },
+            )
+        }
+        is Screen.Detail -> {
+            BackHandler { screen = Screen.List }
+            val st = starters.firstOrNull { it.id == s.id }
+            if (st == null) screen = Screen.List else StarterDetail(
+                starter = st,
+                onBack = { screen = Screen.List },
+                onFed = { day ->
+                    val updated = st.copy(fedDays = st.fedDays + day)
+                    commit(starters.map { if (it.id == st.id) updated else it })
+                    Reminders.schedule(ctx, updated)
+                },
+                onDelete = {
+                    Reminders.cancel(ctx, st)
+                    commit(starters.filter { it.id != st.id })
+                    screen = Screen.List
+                },
+            )
+        }
+    }
+}
+
+private fun statusColor(s: DayStatus, scheme: androidx.compose.material3.ColorScheme): Color = when (s) {
+    DayStatus.FED -> Color(0xFF6E8B3D)
+    DayStatus.MISSED -> scheme.error
+    DayStatus.DUE -> Oven
+    DayStatus.UPCOMING -> scheme.surfaceVariant
+}
+
+@Composable
+private fun DayDot(status: DayStatus, label: String, size: Int = 28) {
+    Box(
+        Modifier.size(size.dp).background(statusColor(status, MaterialTheme.colorScheme), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (status) {
+            DayStatus.FED -> Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size((size * 0.6).dp))
+            DayStatus.MISSED -> Icon(Icons.Filled.Close, null, tint = Color.White, modifier = Modifier.size((size * 0.6).dp))
+            else -> Text(label, style = MaterialTheme.typography.labelSmall,
+                color = if (status == DayStatus.DUE) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+private fun fmtTime(h: Int, m: Int): String =
+    java.time.LocalTime.of(h, m).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StarterList(starters: List<Starter>, onAdd: () -> Unit, onOpen: (Starter) -> Unit) {
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Sourdough Assistant", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = onAdd, containerColor = Oven, contentColor = Color.White) {
+                Icon(Icons.Filled.Add, "Log new starter")
+            }
+        },
+    ) { pad ->
+        if (starters.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(pad).padding(32.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "No starters yet.\nTap + to log your first one.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize().padding(pad),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(starters, key = { it.id }) { st ->
+                    Card(
+                        onClick = { onOpen(st) },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text(st.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Started ${st.startDate.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))}" +
+                                    " - reminder ${fmtTime(st.reminderHour, st.reminderMinute)}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (d in 0 until FEED_DAYS) DayDot(st.statusOf(d), "${d + 1}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddStarter(onCancel: () -> Unit, onSave: (Starter) -> Unit) {
+    val ctx = LocalContext.current
+    val zone = ZoneId.systemDefault()
+    var name by rememberSaveable { mutableStateOf("") }
+    var flour by rememberSaveable { mutableStateOf("") }
+    var ratio by rememberSaveable { mutableStateOf("1:1:1") }
+    var notes by rememberSaveable { mutableStateOf("") }
+    var startMillis by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
+    val now = LocalDateTime.now()
+    var remH by rememberSaveable { mutableStateOf(now.hour) }
+    var remM by rememberSaveable { mutableStateOf(0) }
+
+    val start = Instant.ofEpochMilli(startMillis).atZone(zone).toLocalDateTime()
+
+    // Days that are already in the past: user must answer fed (true) / missed (false) for each.
+    val today = LocalDate.now()
+    val pastDays = (0 until FEED_DAYS).filter { start.toLocalDate().plusDays(it.toLong()).isBefore(today) }
+    val answers = remember { mutableStateMapOf<Int, Boolean>() }
+    val allAnswered = pastDays.all { answers.containsKey(it) }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("New starter") },
+                navigationIcon = {
+                    IconButton(onClick = onCancel) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+        },
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+            Text("Start", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    DatePickerDialog(ctx, { _, y, m, d ->
+                        startMillis = start.withYear(y).withMonth(m + 1).withDayOfMonth(d)
+                            .atZone(zone).toInstant().toEpochMilli()
+                    }, start.year, start.monthValue - 1, start.dayOfMonth).show()
+                }) { Text(start.toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))) }
+                OutlinedButton(onClick = {
+                    TimePickerDialog(ctx, { _, h, m ->
+                        startMillis = start.withHour(h).withMinute(m)
+                            .atZone(zone).toInstant().toEpochMilli()
+                    }, start.hour, start.minute, false).show()
+                }) { Text(fmtTime(start.hour, start.minute)) }
+            }
+
+            OutlinedTextField(flour, { flour = it }, label = { Text("Flour type") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(ratio, { ratio = it }, label = { Text("Feed ratio (starter:flour:water)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(notes, { notes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+
+            Text("Daily reminder time", style = MaterialTheme.typography.labelLarge)
+            OutlinedButton(onClick = {
+                TimePickerDialog(ctx, { _, h, m -> remH = h; remM = m }, remH, remM, false).show()
+            }) { Text(fmtTime(remH, remM)) }
+
+            if (pastDays.isNotEmpty()) {
+                Text("Past feedings - did you feed on these days?", style = MaterialTheme.typography.labelLarge)
+                pastDays.forEach { d ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Day ${d + 1} - " + start.toLocalDate().plusDays(d.toLong())
+                                .format(DateTimeFormatter.ofPattern("EEE, MMM d")),
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilterChip(
+                            selected = answers[d] == true,
+                            onClick = { answers[d] = true },
+                            label = { Text("Yes") },
+                        )
+                        FilterChip(
+                            selected = answers[d] == false,
+                            onClick = { answers[d] = false },
+                            label = { Text("No") },
+                        )
+                    }
+                }
+                if (!allAnswered) {
+                    Text(
+                        "Answer Yes or No for every past day to save.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            Text(
+                "Reminders run for $FEED_DAYS days starting on the start date. Days you don't mark as fed are marked missed automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Button(
+                onClick = {
+                    onSave(
+                        Starter(
+                            id = UUID.randomUUID().toString(),
+                            name = name.trim(),
+                            startMillis = startMillis,
+                            flour = flour.trim(),
+                            ratio = ratio.trim(),
+                            notes = notes.trim(),
+                            reminderHour = remH,
+                            reminderMinute = remM,
+                            fedDays = pastDays.filter { answers[it] == true }.toSet(),
+                        )
+                    )
+                },
+                enabled = name.isNotBlank() && allAnswered,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Save starter") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StarterDetail(starter: Starter, onBack: () -> Unit, onFed: (Int) -> Unit, onDelete: () -> Unit) {
+    var confirmDelete by remember { mutableStateOf(false) }
+    val today = LocalDate.now()
+    val dateFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text(starter.name) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
+                actions = {
+                    IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, "Delete") }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onPrimary,
+                    actionIconContentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+        },
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "Reminder daily at ${fmtTime(starter.reminderHour, starter.reminderMinute)}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (starter.flour.isNotBlank()) Text("Flour: ${starter.flour}")
+            if (starter.ratio.isNotBlank()) Text("Ratio: ${starter.ratio}")
+            if (starter.notes.isNotBlank()) Text("Notes: ${starter.notes}")
+            Spacer(Modifier.height(4.dp))
+
+            for (d in 0 until FEED_DAYS) {
+                val status = starter.statusOf(d, today)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        DayDot(status, "${d + 1}", size = 36)
+                        Column(Modifier.weight(1f)) {
+                            Text("Day ${d + 1}", fontWeight = FontWeight.Bold)
+                            Text(
+                                starter.dateOf(d).format(dateFmt) + " - " + when (status) {
+                                    DayStatus.FED -> "Fed"
+                                    DayStatus.MISSED -> "Missed"
+                                    DayStatus.DUE -> "Due today"
+                                    DayStatus.UPCOMING -> "Upcoming"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (status == DayStatus.DUE) {
+                            Button(onClick = { onFed(d) }) { Text("Fed") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete ${starter.name}?") },
+            text = { Text("This removes the starter, its log and its reminders.") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
