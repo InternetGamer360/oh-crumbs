@@ -84,16 +84,56 @@ class MainActivity : ComponentActivity() {
 }
 
 private sealed interface Screen {
+    data object Home : Screen
     data object List : Screen
     data object Add : Screen
     data class Detail(val id: String) : Screen
+    data object Recipes : Screen
+    data class RecipeEdit(val id: String?) : Screen
+    data class RecipeView(val id: String) : Screen
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeScreen(onStarters: () -> Unit, onRecipes: () -> Unit) {
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Sourdough Assistant", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+        },
+    ) { pad ->
+        Column(
+            Modifier.fillMaxSize().padding(pad).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
+        ) {
+            Button(
+                onClick = onStarters,
+                modifier = Modifier.fillMaxWidth().height(120.dp),
+                shape = RoundedCornerShape(20.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Crust),
+            ) { Text("Active Starters", style = MaterialTheme.typography.headlineSmall) }
+            Button(
+                onClick = onRecipes,
+                modifier = Modifier.fillMaxWidth().height(120.dp),
+                shape = RoundedCornerShape(20.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Oven),
+            ) { Text("Recipes", style = MaterialTheme.typography.headlineSmall) }
+        }
+    }
 }
 
 @Composable
 private fun App() {
     val ctx = LocalContext.current
     var starters by remember { mutableStateOf(StarterStore.load(ctx)) }
-    var screen by remember { mutableStateOf<Screen>(Screen.List) }
+    var recipes by remember { mutableStateOf(RecipeStore.load(ctx)) }
+    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -109,9 +149,54 @@ private fun App() {
         StarterStore.save(ctx, list)
     }
 
+    fun commitRecipes(list: List<Recipe>) {
+        recipes = list
+        RecipeStore.save(ctx, list)
+    }
+
     when (val s = screen) {
+        Screen.Home -> HomeScreen(
+            onStarters = { screen = Screen.List },
+            onRecipes = { screen = Screen.Recipes },
+        )
+        Screen.Recipes -> {
+            BackHandler { screen = Screen.Home }
+            RecipeList(
+                recipes = recipes,
+                onBack = { screen = Screen.Home },
+                onAdd = { screen = Screen.RecipeEdit(null) },
+                onOpen = { screen = Screen.RecipeView(it.id) },
+            )
+        }
+        is Screen.RecipeEdit -> {
+            val existing = recipes.firstOrNull { it.id == s.id }
+            val back = { screen = if (existing != null) Screen.RecipeView(existing.id) else Screen.Recipes }
+            BackHandler { back() }
+            RecipeEditor(
+                initial = existing,
+                onCancel = { back() },
+                onSave = { r ->
+                    commitRecipes(if (existing != null) recipes.map { if (it.id == r.id) r else it } else recipes + r)
+                    screen = Screen.RecipeView(r.id)
+                },
+            )
+        }
+        is Screen.RecipeView -> {
+            BackHandler { screen = Screen.Recipes }
+            val r = recipes.firstOrNull { it.id == s.id }
+            if (r == null) screen = Screen.Recipes else RecipeDetail(
+                recipe = r,
+                onBack = { screen = Screen.Recipes },
+                onEdit = { screen = Screen.RecipeEdit(r.id) },
+                onDelete = {
+                    commitRecipes(recipes.filter { it.id != r.id })
+                    screen = Screen.Recipes
+                },
+            )
+        }
         Screen.List -> StarterList(
             starters = starters,
+            onBack = { screen = Screen.Home },
             onAdd = { screen = Screen.Add },
             onOpen = { screen = Screen.Detail(it.id) },
         )
@@ -174,15 +259,20 @@ private fun fmtTime(h: Int, m: Int): String =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StarterList(starters: List<Starter>, onAdd: () -> Unit, onOpen: (Starter) -> Unit) {
+private fun StarterList(starters: List<Starter>, onBack: () -> Unit, onAdd: () -> Unit, onOpen: (Starter) -> Unit) {
+    BackHandler { onBack() }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Sourdough Assistant", fontWeight = FontWeight.Bold) },
+                title = { Text("Active Starters", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     titleContentColor = MaterialTheme.colorScheme.onPrimary,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
             )
         },
