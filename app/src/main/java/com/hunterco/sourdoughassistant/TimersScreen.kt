@@ -60,7 +60,14 @@ private fun fmtClock(ms: Long): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ToolsScreen(onBack: () -> Unit, onTimers: () -> Unit) {
+fun ToolsScreen(
+    onBack: () -> Unit,
+    onTimers: () -> Unit,
+    onFeed: () -> Unit,
+    onTemp: () -> Unit,
+    onPlanner: () -> Unit,
+    onConverter: () -> Unit,
+) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -75,13 +82,24 @@ fun ToolsScreen(onBack: () -> Unit, onTimers: () -> Unit) {
             )
         },
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Button(
-                onClick = onTimers,
-                modifier = Modifier.fillMaxWidth().height(96.dp),
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Oven, contentColor = androidx.compose.ui.graphics.Color.White),
-            ) { Text("Timers", style = MaterialTheme.typography.headlineSmall) }
+        Column(
+            Modifier.fillMaxSize().padding(pad).padding(24.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            listOf(
+                "Timers" to onTimers,
+                "Starter feed calculator" to onFeed,
+                "Dough temperature" to onTemp,
+                "Bake-day planner" to onPlanner,
+                "Unit converter" to onConverter,
+            ).forEach { (label, action) ->
+                Button(
+                    onClick = action,
+                    modifier = Modifier.fillMaxWidth().height(72.dp),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Oven, contentColor = androidx.compose.ui.graphics.Color.White),
+                ) { Text(label, style = MaterialTheme.typography.titleLarge) }
+            }
         }
     }
 }

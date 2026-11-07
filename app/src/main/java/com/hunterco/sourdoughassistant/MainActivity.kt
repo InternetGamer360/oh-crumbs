@@ -87,6 +87,10 @@ private sealed interface Screen {
     data object Home : Screen
     data object Tools : Screen
     data object Timers : Screen
+    data object ToolFeed : Screen
+    data object ToolTemp : Screen
+    data object ToolPlanner : Screen
+    data object ToolConverter : Screen
     data object List : Screen
     data object Add : Screen
     data class Detail(val id: String) : Screen
@@ -170,7 +174,30 @@ private fun App() {
         )
         Screen.Tools -> {
             BackHandler { screen = Screen.Home }
-            ToolsScreen(onBack = { screen = Screen.Home }, onTimers = { screen = Screen.Timers })
+            ToolsScreen(
+                onBack = { screen = Screen.Home },
+                onTimers = { screen = Screen.Timers },
+                onFeed = { screen = Screen.ToolFeed },
+                onTemp = { screen = Screen.ToolTemp },
+                onPlanner = { screen = Screen.ToolPlanner },
+                onConverter = { screen = Screen.ToolConverter },
+            )
+        }
+        Screen.ToolFeed -> {
+            BackHandler { screen = Screen.Tools }
+            FeedCalcScreen(onBack = { screen = Screen.Tools })
+        }
+        Screen.ToolTemp -> {
+            BackHandler { screen = Screen.Tools }
+            DoughTempScreen(onBack = { screen = Screen.Tools })
+        }
+        Screen.ToolPlanner -> {
+            BackHandler { screen = Screen.Tools }
+            PlannerScreen(onBack = { screen = Screen.Tools })
+        }
+        Screen.ToolConverter -> {
+            BackHandler { screen = Screen.Tools }
+            UnitConverterScreen(onBack = { screen = Screen.Tools })
         }
         Screen.Timers -> {
             BackHandler { screen = Screen.Tools }
