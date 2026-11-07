@@ -85,6 +85,8 @@ class MainActivity : ComponentActivity() {
 
 private sealed interface Screen {
     data object Home : Screen
+    data object Tools : Screen
+    data object Timers : Screen
     data object List : Screen
     data object Add : Screen
     data class Detail(val id: String) : Screen
@@ -95,7 +97,7 @@ private sealed interface Screen {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(onStarters: () -> Unit, onRecipes: () -> Unit) {
+private fun HomeScreen(onStarters: () -> Unit, onRecipes: () -> Unit, onTools: () -> Unit) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -124,6 +126,12 @@ private fun HomeScreen(onStarters: () -> Unit, onRecipes: () -> Unit) {
                 shape = RoundedCornerShape(20.dp),
                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Oven),
             ) { Text("Recipes", style = MaterialTheme.typography.headlineSmall) }
+            Button(
+                onClick = onTools,
+                modifier = Modifier.fillMaxWidth().height(120.dp),
+                shape = RoundedCornerShape(20.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Toast, contentColor = Color.White),
+            ) { Text("Tools", style = MaterialTheme.typography.headlineSmall) }
         }
     }
 }
@@ -158,7 +166,16 @@ private fun App() {
         Screen.Home -> HomeScreen(
             onStarters = { screen = Screen.List },
             onRecipes = { screen = Screen.Recipes },
+            onTools = { screen = Screen.Tools },
         )
+        Screen.Tools -> {
+            BackHandler { screen = Screen.Home }
+            ToolsScreen(onBack = { screen = Screen.Home }, onTimers = { screen = Screen.Timers })
+        }
+        Screen.Timers -> {
+            BackHandler { screen = Screen.Tools }
+            TimersScreen(onBack = { screen = Screen.Tools })
+        }
         Screen.Recipes -> {
             BackHandler { screen = Screen.Home }
             RecipeList(
