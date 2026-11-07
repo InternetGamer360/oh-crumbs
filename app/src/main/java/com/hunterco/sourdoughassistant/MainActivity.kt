@@ -116,7 +116,7 @@ private fun HomeScreen(onStarters: () -> Unit, onRecipes: () -> Unit) {
                 onClick = onStarters,
                 modifier = Modifier.fillMaxWidth().height(120.dp),
                 shape = RoundedCornerShape(20.dp),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Crust),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Honey, contentColor = CrustDark),
             ) { Text("Active Starters", style = MaterialTheme.typography.headlineSmall) }
             Button(
                 onClick = onRecipes,
