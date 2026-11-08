@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -261,10 +262,19 @@ private fun App() {
             if (st == null) screen = Screen.List else StarterDetail(
                 starter = st,
                 onBack = { screen = Screen.List },
-                onFed = { day ->
-                    val updated = st.copy(fedDays = st.fedDays + day)
+                onToggleFed = { day ->
+                    val updated = st.copy(
+                        fedDays = if (day in st.fedDays) st.fedDays - day else st.fedDays + day
+                    )
                     commit(starters.map { if (it.id == st.id) updated else it })
                     Reminders.schedule(ctx, updated)
+                },
+                onNote = { day, text ->
+                    val t = text.trim()
+                    val updated = st.copy(
+                        dayNotes = if (t.isEmpty()) st.dayNotes - day else st.dayNotes + (day to t)
+                    )
+                    commit(starters.map { if (it.id == st.id) updated else it })
                 },
                 onDelete = {
                     Reminders.cancel(ctx, st)
@@ -284,16 +294,27 @@ private fun statusColor(s: DayStatus, scheme: androidx.compose.material3.ColorSc
 }
 
 @Composable
-private fun DayDot(status: DayStatus, label: String, size: Int = 28) {
-    Box(
-        Modifier.size(size.dp).background(statusColor(status, MaterialTheme.colorScheme), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        when (status) {
-            DayStatus.FED -> Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size((size * 0.6).dp))
-            DayStatus.MISSED -> Icon(Icons.Filled.Close, null, tint = Color.White, modifier = Modifier.size((size * 0.6).dp))
-            else -> Text(label, style = MaterialTheme.typography.labelSmall,
-                color = if (status == DayStatus.DUE) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+private fun DayDot(status: DayStatus, label: String, size: Int = 28, hasNote: Boolean = false) {
+    Box(Modifier.size(size.dp)) {
+        Box(
+            Modifier.size(size.dp).background(statusColor(status, MaterialTheme.colorScheme), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (status) {
+                DayStatus.FED -> Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size((size * 0.6).dp))
+                DayStatus.MISSED -> Icon(Icons.Filled.Close, null, tint = Color.White, modifier = Modifier.size((size * 0.6).dp))
+                else -> Text(label, style = MaterialTheme.typography.labelSmall,
+                    color = if (status == DayStatus.DUE) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (hasNote) {
+            Box(
+                Modifier.align(Alignment.TopEnd).size((size * 0.42).dp)
+                    .background(CrustDark, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Edit, null, tint = Color.White, modifier = Modifier.size((size * 0.26).dp))
+            }
         }
     }
 }
@@ -354,7 +375,7 @@ private fun StarterList(starters: List<Starter>, onBack: () -> Unit, onAdd: () -
                             )
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (d in 0 until FEED_DAYS) DayDot(st.statusOf(d), "${d + 1}")
+                                for (d in 0 until FEED_DAYS) DayDot(st.statusOf(d), "${d + 1}", hasNote = d in st.dayNotes)
                             }
                         }
                     }
@@ -498,8 +519,20 @@ private fun AddStarter(onCancel: () -> Unit, onSave: (Starter) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StarterDetail(starter: Starter, onBack: () -> Unit, onFed: (Int) -> Unit, onDelete: () -> Unit) {
+private fun StarterDetail(
+    starter: Starter,
+    onBack: () -> Unit,
+    onToggleFed: (Int) -> Unit,
+    onNote: (Int, String) -> Unit,
+    onDelete: () -> Unit,
+) {
     var confirmDelete by remember { mutableStateOf(false) }
+    var noteDay by remember { mutableStateOf<Int?>(null) }
+    var noteText by remember { mutableStateOf("") }
+    fun openNote(day: Int) {
+        noteText = starter.dayNotes[day] ?: ""
+        noteDay = day
+    }
     val today = LocalDate.now()
     val dateFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
 
@@ -538,15 +571,21 @@ private fun StarterDetail(starter: Starter, onBack: () -> Unit, onFed: (Int) -> 
 
             for (d in 0 until FEED_DAYS) {
                 val status = starter.statusOf(d, today)
+                val canAct = status != DayStatus.UPCOMING // today or past
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    onClick = { if (canAct) openNote(d) },
+                    enabled = canAct,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        DayDot(status, "${d + 1}", size = 36)
+                        DayDot(status, "${d + 1}", size = 36, hasNote = d in starter.dayNotes)
                         Column(Modifier.weight(1f)) {
                             Text("Day ${d + 1}", fontWeight = FontWeight.Bold)
                             Text(
@@ -558,14 +597,46 @@ private fun StarterDetail(starter: Starter, onBack: () -> Unit, onFed: (Int) -> 
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                            starter.dayNotes[d]?.let {
+                                Text(it, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (canAct && d !in starter.dayNotes) {
+                                Text(
+                                    "Tap to add a note",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        if (status == DayStatus.DUE) {
-                            Button(onClick = { onFed(d) }) { Text("Fed") }
+                        if (status == DayStatus.FED) {
+                            OutlinedButton(onClick = { onToggleFed(d) }) { Text("Fed ✓") }
+                        } else if (canAct) {
+                            Button(onClick = {
+                                onToggleFed(d)
+                                openNote(d)
+                            }) { Text("Fed") }
                         }
                     }
                 }
             }
         }
+    }
+
+    noteDay?.let { day ->
+        AlertDialog(
+            onDismissRequest = { noteDay = null },
+            title = { Text("Day ${day + 1} note") },
+            text = {
+                OutlinedTextField(
+                    noteText, { noteText = it },
+                    label = { Text("Note") }, minLines = 3, modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onNote(day, noteText); noteDay = null }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { noteDay = null }) { Text("Skip") } },
+        )
     }
 
     if (confirmDelete) {

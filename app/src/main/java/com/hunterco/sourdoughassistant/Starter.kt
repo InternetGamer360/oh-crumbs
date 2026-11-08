@@ -22,6 +22,8 @@ data class Starter(
     val reminderHour: Int,
     val reminderMinute: Int,
     val fedDays: Set<Int> = emptySet(),
+    /** Per-day notes, keyed by day index. */
+    val dayNotes: Map<Int, String> = emptyMap(),
 ) {
     val startDate: LocalDate
         get() = Instant.ofEpochMilli(startMillis).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -49,6 +51,7 @@ data class Starter(
         put("reminderHour", reminderHour)
         put("reminderMinute", reminderMinute)
         put("fedDays", JSONArray(fedDays.toList()))
+        put("dayNotes", JSONObject().also { o -> dayNotes.forEach { (k, v) -> o.put(k.toString(), v) } })
     }
 
     companion object {
@@ -56,7 +59,12 @@ data class Starter(
             val fed = mutableSetOf<Int>()
             val arr = o.optJSONArray("fedDays") ?: JSONArray()
             for (i in 0 until arr.length()) fed.add(arr.getInt(i))
+            val notes = mutableMapOf<Int, String>()
+            o.optJSONObject("dayNotes")?.let { n ->
+                n.keys().forEach { k -> k.toIntOrNull()?.let { notes[it] = n.getString(k) } }
+            }
             return Starter(
+                dayNotes = notes,
                 id = o.getString("id"),
                 name = o.getString("name"),
                 startMillis = o.getLong("startMillis"),
