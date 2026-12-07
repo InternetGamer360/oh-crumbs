@@ -4,3 +4,13 @@ app/build/
 local.properties
 .idea/
 *.apk
+.kotlin/
+*.aab
+*.jks
+*.keystore
+keystore.properties
+captures/
+*.iml
+.DS_Store
+.externalNativeBuild/
+.cxx/
