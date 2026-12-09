@@ -35,6 +35,10 @@ data class Starter(
     val snoozedUntil: Long = 0L,
     /** Day whose missed-feeding alarm was dismissed, so it stops repeating. -1 = none. */
     val alarmDismissedDay: Int = -1,
+    /** Outdoor weather recorded on fed days, keyed by day index. Optional in saved data. */
+    val dayWeather: Map<Int, DayWeather> = emptyMap(),
+    /** Kitchen temperature typed in by the user (°C), keyed by day index. Optional in saved data. */
+    val kitchenTempsC: Map<Int, Double> = emptyMap(),
 ) {
     val startDate: LocalDate
         get() = Instant.ofEpochMilli(startMillis).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -79,6 +83,8 @@ data class Starter(
         put("remindersOn", remindersOn)
         put("snoozedUntil", snoozedUntil)
         put("alarmDismissedDay", alarmDismissedDay)
+        put("dayWeather", JSONObject().also { o -> dayWeather.forEach { (k, v) -> o.put(k.toString(), v.toJson()) } })
+        put("kitchenTempsC", JSONObject().also { o -> kitchenTempsC.forEach { (k, v) -> o.put(k.toString(), v) } })
     }
 
     companion object {
@@ -90,7 +96,20 @@ data class Starter(
             o.optJSONObject("dayNotes")?.let { n ->
                 n.keys().forEach { k -> k.toIntOrNull()?.let { notes[it] = n.getString(k) } }
             }
+            val weather = mutableMapOf<Int, DayWeather>()
+            o.optJSONObject("dayWeather")?.let { n ->
+                n.keys().forEach { k ->
+                    val d = k.toIntOrNull() ?: return@forEach
+                    n.optJSONObject(k)?.let { DayWeather.fromJson(it) }?.let { weather[d] = it }
+                }
+            }
+            val kitchen = mutableMapOf<Int, Double>()
+            o.optJSONObject("kitchenTempsC")?.let { n ->
+                n.keys().forEach { k -> k.toIntOrNull()?.let { d -> n.optDouble(k).takeIf { !it.isNaN() }?.let { kitchen[d] = it } } }
+            }
             return Starter(
+                dayWeather = weather,
+                kitchenTempsC = kitchen,
                 dayNotes = notes,
                 id = o.getString("id"),
                 name = o.getString("name"),

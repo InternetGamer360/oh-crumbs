@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -76,6 +77,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.UUID
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,6 +107,7 @@ private sealed interface Screen {
     data object Recipes : Screen
     data class RecipeEdit(val id: String?) : Screen
     data class RecipeView(val id: String) : Screen
+    data object WeatherLocation : Screen
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -172,6 +175,24 @@ private fun App() {
     fun commit(list: List<Starter>) {
         starters = list
         StarterStore.save(ctx, list)
+    }
+
+    // Weather for fed days. Asks for location once, the first time it's needed.
+    var pendingWeather by remember { mutableStateOf<Triple<String, Int, (Boolean) -> Unit>?>(null) }
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pendingWeather?.let { (id, day, done) -> Weather.recordIfMissing(ctx, id, day, done) }
+        pendingWeather = null
+    }
+    fun recordWeather(starterId: String, day: Int, onDone: (Boolean) -> Unit = {}) {
+        if (WeatherSettings.customPlace(ctx) == null && !Weather.hasLocationPermission(ctx) &&
+            !WeatherSettings.askedForLocation(ctx)
+        ) {
+            WeatherSettings.setAskedForLocation(ctx)
+            pendingWeather = Triple(starterId, day, onDone)
+            locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        } else {
+            Weather.recordIfMissing(ctx, starterId, day, onDone)
+        }
     }
 
     fun commitRecipes(list: List<Recipe>) {
@@ -256,7 +277,12 @@ private fun App() {
             onBack = { screen = Screen.Home },
             onAdd = { screen = Screen.Add },
             onOpen = { screen = Screen.Detail(it.id) },
+            onWeatherLocation = { screen = Screen.WeatherLocation },
         )
+        Screen.WeatherLocation -> {
+            BackHandler { screen = Screen.List }
+            WeatherLocationScreen(onBack = { screen = Screen.List })
+        }
         Screen.Add -> {
             BackHandler { screen = Screen.List }
             AddStarter(
@@ -275,23 +301,29 @@ private fun App() {
                 starter = st,
                 onBack = { screen = Screen.List },
                 onToggleFed = { day ->
-                    val updated = st.copy(
-                        fedDays = if (day in st.fedDays) st.fedDays - day else st.fedDays + day
-                    )
+                    val nowFed = day !in st.fedDays
+                    // Un-marking a day clears its outdoor weather; the kitchen temp stays, like the note.
+                    val updated = if (nowFed) st.copy(fedDays = st.fedDays + day) else
+                        st.copy(fedDays = st.fedDays - day, dayWeather = st.dayWeather - day)
                     commit(starters.map { if (it.id == st.id) updated else it })
                     Reminders.afterLogChange(ctx, updated)
+                    if (nowFed) recordWeather(st.id, day)
                 },
+                onGetWeather = { day, done -> recordWeather(st.id, day, done) },
                 onToggleReminders = { on ->
                     val updated = st.copy(remindersOn = on, snoozedUntil = 0L)
                     commit(starters.map { if (it.id == st.id) updated else it })
                     if (on) Reminders.schedule(ctx, updated) else Reminders.cancel(ctx, updated)
                 },
-                onNote = { day, text ->
+                onNote = { day, text, kitchenC ->
                     val t = text.trim()
                     val updated = st.copy(
-                        dayNotes = if (t.isEmpty()) st.dayNotes - day else st.dayNotes + (day to t)
+                        dayNotes = if (t.isEmpty()) st.dayNotes - day else st.dayNotes + (day to t),
+                        kitchenTempsC = if (kitchenC == null) st.kitchenTempsC - day else st.kitchenTempsC + (day to kitchenC),
                     )
                     commit(starters.map { if (it.id == st.id) updated else it })
+                    // Editing a fed day backfills its weather if it doesn't have any yet.
+                    if (day in updated.fedDays && day !in updated.dayWeather) recordWeather(st.id, day)
                 },
                 onDelete = {
                     Reminders.cancel(ctx, st)
@@ -341,7 +373,13 @@ private fun fmtTime(h: Int, m: Int): String =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StarterList(starters: List<Starter>, onBack: () -> Unit, onAdd: () -> Unit, onOpen: (Starter) -> Unit) {
+private fun StarterList(
+    starters: List<Starter>,
+    onBack: () -> Unit,
+    onAdd: () -> Unit,
+    onOpen: (Starter) -> Unit,
+    onWeatherLocation: () -> Unit,
+) {
     BackHandler { onBack() }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -351,10 +389,14 @@ private fun StarterList(starters: List<Starter>, onBack: () -> Unit, onAdd: () -
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
+                actions = {
+                    IconButton(onClick = onWeatherLocation) { Icon(Icons.Filled.Place, "Weather location") }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     titleContentColor = MaterialTheme.colorScheme.onPrimary,
                     navigationIconContentColor = MaterialTheme.colorScheme.onPrimary,
+                    actionIconContentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
             )
         },
@@ -547,16 +589,22 @@ private fun StarterDetail(
     onBack: () -> Unit,
     onToggleFed: (Int) -> Unit,
     onToggleReminders: (Boolean) -> Unit,
-    onNote: (Int, String) -> Unit,
+    onNote: (day: Int, note: String, kitchenC: Double?) -> Unit,
+    onGetWeather: (day: Int, done: (Boolean) -> Unit) -> Unit,
     onDelete: () -> Unit,
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     var noteDay by remember { mutableStateOf<Int?>(null) }
     var noteText by remember { mutableStateOf("") }
+    var kitchenText by remember { mutableStateOf("") }
     fun openNote(day: Int) {
         noteText = starter.dayNotes[day] ?: ""
+        kitchenText = starter.kitchenTempsC[day]?.let { "%.0f".format(cToF(it)) } ?: ""
         noteDay = day
     }
+    val fetchingWeather = remember { mutableStateMapOf<Int, Boolean>() }
+    val weatherFailed = remember { mutableStateMapOf<Int, Boolean>() }
+    val timeFmt = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
     val today = LocalDate.now()
     val dateFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
     var showAll by rememberSaveable { mutableStateOf(false) }
@@ -652,7 +700,7 @@ private fun StarterDetail(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        DayDot(status, "${d + 1}", size = 36, hasNote = d in starter.dayNotes)
+                        DayDot(status, "${d + 1}", size = 36, hasNote = d in starter.dayNotes || d in starter.kitchenTempsC)
                         Column(Modifier.weight(1f)) {
                             Text("Day ${d + 1}", fontWeight = FontWeight.Bold)
                             Text(
@@ -664,12 +712,44 @@ private fun StarterDetail(
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                            starter.dayWeather[d]?.let { w ->
+                                val at = Instant.ofEpochMilli(w.atMillis).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
+                                val where = if (w.place == WeatherSettings.PHONE_PLACE) "" else ", ${w.place}"
+                                Text("Outside: ${w.summary()}", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Weather at $at$where",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (status == DayStatus.FED && d !in starter.dayWeather) {
+                                if (fetchingWeather[d] == true) {
+                                    Text("Getting weather...", style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    Text(
+                                        if (weatherFailed[d] == true) "Couldn't get weather. Tap to retry" else "Get weather",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.clickable {
+                                            fetchingWeather[d] = true
+                                            onGetWeather(d) { ok ->
+                                                fetchingWeather.remove(d)
+                                                if (ok) weatherFailed.remove(d) else weatherFailed[d] = true
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            starter.kitchenTempsC[d]?.let {
+                                Text("Kitchen: ${fmtF(it)}", style = MaterialTheme.typography.bodyMedium)
+                            }
                             starter.dayNotes[d]?.let {
                                 Text(it, style = MaterialTheme.typography.bodyMedium)
                             }
-                            if (canAct && d !in starter.dayNotes) {
+                            if (canAct && d !in starter.dayNotes && d !in starter.kitchenTempsC) {
                                 Text(
-                                    "Tap to add a note",
+                                    "Tap to add a note or kitchen temp",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -692,15 +772,30 @@ private fun StarterDetail(
     noteDay?.let { day ->
         AlertDialog(
             onDismissRequest = { noteDay = null },
-            title = { Text("Day ${day + 1} note") },
+            title = { Text("Day ${day + 1}") },
             text = {
-                OutlinedTextField(
-                    noteText, { noteText = it },
-                    label = { Text("Note") }, minLines = 3, modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        kitchenText, { kitchenText = it },
+                        label = { Text("Kitchen temp (°F) - optional") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        noteText, { noteText = it },
+                        label = { Text("Note") }, minLines = 3, modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
-                TextButton(onClick = { onNote(day, noteText); noteDay = null }) { Text("Save") }
+                val kitchenF = kitchenText.trim().replace(',', '.').toDoubleOrNull()
+                val kitchenOk = kitchenText.isBlank() || (kitchenF != null && kitchenF in 20.0..130.0)
+                TextButton(
+                    enabled = kitchenOk,
+                    onClick = { onNote(day, noteText, kitchenF?.let(::fToC)); noteDay = null },
+                ) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { noteDay = null }) { Text("Skip") } },
         )
@@ -713,6 +808,99 @@ private fun StarterDetail(
             text = { Text("This removes the starter, its log and its reminders.") },
             confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun WeatherLocationScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    var custom by remember { mutableStateOf(WeatherSettings.customPlace(ctx)) }
+    var hasPermission by remember { mutableStateOf(Weather.hasLocationPermission(ctx)) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<WeatherPlace>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasPermission = it
+    }
+
+    ToolPage("Weather location", onBack) {
+        Text(
+            "On days you mark fed, the app records the outdoor temperature and humidity here.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+            Column(Modifier.padding(16.dp).fillMaxWidth()) {
+                Text("Using", style = MaterialTheme.typography.labelMedium)
+                Text(custom?.name ?: "Phone location", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (custom == null && !hasPermission) {
+                    Text(
+                        "Location access is off, so weather can't be recorded until you allow it or pick a place.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+        if (custom != null) {
+            OutlinedButton(onClick = {
+                WeatherSettings.setCustomPlace(ctx, null)
+                custom = null
+            }, modifier = Modifier.fillMaxWidth()) { Text("Use phone location") }
+        }
+        if (custom == null && !hasPermission) {
+            Button(
+                onClick = { permLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Allow location access") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Or choose a place", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        fun search() {
+            if (query.isBlank()) return
+            searching = true
+            scope.launch {
+                results = Weather.searchPlaces(query)
+                searching = false
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                query, { query = it }, label = { Text("City or town") }, singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { search() }),
+                modifier = Modifier.weight(1f),
+            )
+            Button(onClick = { search() }, enabled = !searching) { Text("Search") }
+        }
+        when {
+            searching -> Text("Searching...", style = MaterialTheme.typography.bodySmall)
+            results?.isEmpty() == true -> Text(
+                "No places found, or no internet connection.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        results?.forEach { place ->
+            Card(
+                onClick = {
+                    WeatherSettings.setCustomPlace(ctx, place)
+                    custom = place
+                    results = null
+                    query = ""
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(place.name, Modifier.padding(14.dp))
+            }
+        }
+        Text(
+            "Weather data from Open-Meteo.com (CC BY 4.0).",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
