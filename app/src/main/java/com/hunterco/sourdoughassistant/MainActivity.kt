@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -81,6 +82,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Reminders.ensureChannel(this)
         setContent { SourdoughTheme { App() } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Pick up anything logged from a notification while the app was in the background.
+        StarterEvents.bump()
     }
 }
 
@@ -155,6 +162,11 @@ private fun App() {
             != PackageManager.PERMISSION_GRANTED
         ) permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         Reminders.scheduleAll(ctx)
+    }
+
+    val starterVersion = StarterEvents.version
+    androidx.compose.runtime.LaunchedEffect(starterVersion) {
+        if (starterVersion > 0) starters = StarterStore.load(ctx)
     }
 
     fun commit(list: List<Starter>) {
@@ -267,7 +279,12 @@ private fun App() {
                         fedDays = if (day in st.fedDays) st.fedDays - day else st.fedDays + day
                     )
                     commit(starters.map { if (it.id == st.id) updated else it })
-                    Reminders.schedule(ctx, updated)
+                    Reminders.afterLogChange(ctx, updated)
+                },
+                onToggleReminders = { on ->
+                    val updated = st.copy(remindersOn = on, snoozedUntil = 0L)
+                    commit(starters.map { if (it.id == st.id) updated else it })
+                    if (on) Reminders.schedule(ctx, updated) else Reminders.cancel(ctx, updated)
                 },
                 onNote = { day, text ->
                     val t = text.trim()
@@ -375,7 +392,7 @@ private fun StarterList(starters: List<Starter>, onBack: () -> Unit, onAdd: () -
                             )
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (d in 0 until FEED_DAYS) DayDot(st.statusOf(d), "${d + 1}", hasNote = d in st.dayNotes)
+                                for (d in st.recentDays()) DayDot(st.statusOf(d), "${d + 1}", hasNote = d in st.dayNotes)
                             }
                         }
                     }
@@ -403,7 +420,11 @@ private fun AddStarter(onCancel: () -> Unit, onSave: (Starter) -> Unit) {
 
     // Days that are already in the past: user must answer fed (true) / missed (false) for each.
     val today = LocalDate.now()
-    val pastDays = (0 until FEED_DAYS).filter { start.toLocalDate().plusDays(it.toLong()).isBefore(today) }
+    // Only the first week, or the most recent week for an older starter; earlier days count as missed.
+    val startDate = start.toLocalDate()
+    val window = maxOf(FEED_DAYS - 1, java.time.temporal.ChronoUnit.DAYS.between(startDate, today).toInt())
+        .let { end -> maxOf(0, end - (FEED_DAYS - 1))..end }
+    val pastDays = window.filter { startDate.plusDays(it.toLong()).isBefore(today) }
     val answers = remember { mutableStateMapOf<Int, Boolean>() }
     val allAnswered = pastDays.all { answers.containsKey(it) }
 
@@ -489,7 +510,9 @@ private fun AddStarter(onCancel: () -> Unit, onSave: (Starter) -> Unit) {
             }
 
             Text(
-                "Reminders run for $FEED_DAYS days starting on the start date. Days you don't mark as fed are marked missed automatically.",
+                "You get a reminder every day at this time until you turn reminders off. If a day isn't marked fed, " +
+                    "a nudge follows 2 hours later, then a loud alarm 24 hours after that, repeating hourly until you feed. " +
+                    "Days you don't mark as fed are marked missed automatically.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -523,6 +546,7 @@ private fun StarterDetail(
     starter: Starter,
     onBack: () -> Unit,
     onToggleFed: (Int) -> Unit,
+    onToggleReminders: (Boolean) -> Unit,
     onNote: (Int, String) -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -535,6 +559,10 @@ private fun StarterDetail(
     }
     val today = LocalDate.now()
     val dateFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val fullScreenBlocked = Build.VERSION.SDK_INT >= 34 &&
+        !ctx.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -560,16 +588,55 @@ private fun StarterDetail(
             Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                "Reminder daily at ${fmtTime(starter.reminderHour, starter.reminderMinute)}",
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Reminder daily at ${fmtTime(starter.reminderHour, starter.reminderMinute)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        if (starter.remindersOn) "Missed-feeding nudge after 2 hours, alarm after 24 more"
+                        else "Reminders and alarms are off",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = starter.remindersOn, onCheckedChange = onToggleReminders)
+            }
+            if (starter.remindersOn && fullScreenBlocked) {
+                Card(
+                    onClick = {
+                        ctx.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                android.net.Uri.parse("package:${ctx.packageName}"),
+                            )
+                        )
+                    },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                ) {
+                    Text(
+                        "Full-screen alarms are turned off for this app, so missed-feeding alarms only show " +
+                            "as a notification. Tap to allow them.",
+                        Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
             if (starter.flour.isNotBlank()) Text("Flour: ${starter.flour}")
             if (starter.ratio.isNotBlank()) Text("Ratio: ${starter.ratio}")
             if (starter.notes.isNotBlank()) Text("Notes: ${starter.notes}")
             Spacer(Modifier.height(4.dp))
 
-            for (d in 0 until FEED_DAYS) {
+            val days = if (showAll) starter.allDays(today) else starter.recentDays(today)
+            if (days.first > 0) {
+                TextButton(onClick = { showAll = !showAll }) {
+                    Text(if (showAll) "Show recent week only" else "Show all ${starter.allDays(today).last + 1} days")
+                }
+            } else if (showAll) {
+                TextButton(onClick = { showAll = false }) { Text("Show recent week only") }
+            }
+            for (d in days) {
                 val status = starter.statusOf(d, today)
                 val canAct = status != DayStatus.UPCOMING // today or past
                 Card(
