@@ -238,7 +238,10 @@ object FeedActions {
             if (today < 0) s else s.copy(fedDays = s.fedDays + today, snoozedUntil = 0L)
         }
         FeedAlarmService.stop(ctx, starterId)
-        updated?.let { Reminders.afterLogChange(ctx, it) }
+        updated?.let {
+            Reminders.afterLogChange(ctx, it)
+            Weather.recordIfMissing(ctx, starterId, it.dayIndexOf(LocalDate.now()))
+        }
         StarterEvents.bump()
     }
 
