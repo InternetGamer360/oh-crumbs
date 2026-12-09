@@ -130,7 +130,7 @@ class FeedAlarmService : Service() {
             .setOngoing(true)
             .setContentIntent(fullScreen)
             .setFullScreenIntent(fullScreen, true)
-        if (starter != null && entry != null) {
+        if (starter != null) {
             b.addAction(0, "Fed it", Reminders.actionIntent(this, ACTION_FEED_FED, starter.id, entry.value))
             b.addAction(0, "Snooze 1 hr", Reminders.actionIntent(this, ACTION_FEED_SNOOZE, starter.id, entry.value))
             b.addAction(0, "Dismiss", Reminders.actionIntent(this, ACTION_FEED_DISMISS, starter.id, entry.value))
